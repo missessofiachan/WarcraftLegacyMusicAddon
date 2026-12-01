@@ -1,0 +1,14 @@
+<Bindings>
+    <Binding name="WLM_TOGGLE_GUI" header="WARCRAFTLEGACYMUSIC" category="ADDONS">
+        WarcraftLegacyMusic_ToggleGUI()
+    </Binding>
+    <Binding name="WLM_NEXT_TRACK" category="ADDONS">
+        WarcraftLegacyMusic_NextTrack()
+    </Binding>
+    <Binding name="WLM_STOP_MUSIC" category="ADDONS">
+        WarcraftLegacyMusic_StopMusic()
+    </Binding>
+    <Binding name="WLM_TOGGLE_ENABLE" category="ADDONS">
+        WarcraftLegacyMusic_ToggleEnabled()
+    </Binding>
+</Bindings>

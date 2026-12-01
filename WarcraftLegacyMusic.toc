@@ -2,7 +2,7 @@
 ## Title: Warcraft Legacy Music
 ## Notes: Plays Warcraft I, II (+ Dark Portal), and III (+ Frozen Throne & Forsaken Kingdom) Classic & Remastered music in combat and matching zones.
 ## Author: Sofia
-## Version: 2.1.0
+## Version: 2.2.0
 ## IconTexture: 133841
 ## AddonCompartmentFunc: WarcraftLegacyMusic_OnAddonCompartmentClick
 ## SavedVariables: WarcraftLegacyMusicDB

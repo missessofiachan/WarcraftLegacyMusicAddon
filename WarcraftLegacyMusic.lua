@@ -1,6 +1,13 @@
 local ADDON_NAME = "WarcraftLegacyMusic"
 local BASE_PATH = "Interface\\AddOns\\WarcraftLegacyMusic\\Music\\"
 
+-- Keybinding display strings (Bindings.xml)
+BINDING_HEADER_WARCRAFTLEGACYMUSIC = "Warcraft Legacy Music"
+BINDING_NAME_WLM_TOGGLE_GUI = "Open Settings / Jukebox"
+BINDING_NAME_WLM_NEXT_TRACK = "Play / Skip Track"
+BINDING_NAME_WLM_STOP_MUSIC = "Stop Music"
+BINDING_NAME_WLM_TOGGLE_ENABLE = "Toggle Combat Music On/Off"
+
 local DEFAULTS = {
     enabled = true,
     game = "all",          -- "wc1", "wc2", "wc12", "wc3", "all"
@@ -9,12 +16,16 @@ local DEFAULTS = {
     shuffle = true,        -- true = non-repeating shuffle, false = sequential
     bossOnly = false,      -- true = only play combat music vs Boss/Elite
     combatDelay = 0,       -- seconds (0-5) before combat music kicks in
+    chainPullGrace = 8,    -- seconds (0-15) to keep battle song playing between pulls
     wc3ZoneMix = true,     -- mix WC3 race music into matching WoW zones
     zoneMixChance = 40,    -- 0-100% chance on zone entry
     playVictory = true,    -- play Victory fanfare when surviving combat
     playDefeat = true,     -- play Defeat fanfare when dying
     shortFanfare = true,   -- true = 5s jingle, false = full track duration
     fadeOut = true,        -- smoothly fade out combat & fanfare music
+    showToast = true,      -- show subtle Now Playing toast banner
+    pauseInRaids = false,  -- skip combat music inside Raid instances
+    bgContinuous = false,  -- keep RTS battle music playing in Battlegrounds
     volume = 0.7,          -- combat/stinger music volume (0.0 - 1.0)
     showMinimap = true,    -- show/hide minimap button
     minimapAngle = 220,    -- degrees around Minimap
@@ -137,23 +148,19 @@ local STINGERS = {
 }
 
 local ZONE_RACES = {
-    -- Human
     ["Elwynn Forest"] = "human", ["Stormwind City"] = "human", ["Westfall"] = "human",
     ["Redridge Mountains"] = "human", ["Duskwood"] = "human", ["Hillsbrad Foothills"] = "human",
     ["Arathi Highlands"] = "human", ["Wetlands"] = "human", ["Alterac Mountains"] = "human",
     ["Dustwallow Marsh"] = "human", ["Boralus"] = "human", ["Tiragarde Sound"] = "human",
     ["Stormsong Valley"] = "human", ["Drustvar"] = "human",
-    -- Night Elf
     ["Teldrassil"] = "nightelf", ["Darnassus"] = "nightelf", ["Darkshore"] = "nightelf",
     ["Ashenvale"] = "nightelf", ["Felwood"] = "nightelf", ["Moonglade"] = "nightelf",
     ["Feralas"] = "nightelf", ["Winterspring"] = "nightelf", ["Mount Hyjal"] = "nightelf",
     ["Val'sharah"] = "nightelf", ["Amirdrassil"] = "nightelf", ["Bel'ameth"] = "nightelf",
-    -- Orc
     ["Durotar"] = "orc", ["Orgrimmar"] = "orc", ["The Barrens"] = "orc",
     ["Northern Barrens"] = "orc", ["Southern Barrens"] = "orc", ["Stonetalon Mountains"] = "orc",
     ["Desolace"] = "orc", ["Nagrand"] = "orc", ["Hellfire Peninsula"] = "orc",
     ["Frostfire Ridge"] = "orc", ["Gorgrond"] = "orc", ["Thousand Needles"] = "orc",
-    -- Undead / Forsaken
     ["Tirisfal Glades"] = "undead", ["Undercity"] = "undead", ["Silverpine Forest"] = "undead",
     ["Western Plaguelands"] = "undead", ["Eastern Plaguelands"] = "undead", ["Ghostlands"] = "undead",
     ["Icecrown"] = "undead", ["Dragonblight"] = "undead", ["Howling Fjord"] = "undead",
@@ -189,12 +196,15 @@ local warnedMuted = false
 local trackTimer = nil
 local fadeTicker = nil
 local delayTimer = nil
+local graceTimer = nil
+local toastTimer = nil
 local seqIndex = 0
 local lastTrack = nil
 local lastZoneName = nil
 local guiFrame = nil
 local guiRefresh = nil
 local minimapBtn = nil
+local toastFrame = nil
 
 local function Print(msg)
     DEFAULT_CHAT_FRAME:AddMessage("|cffffd100[Warcraft Legacy Music]|r " .. tostring(msg))
@@ -202,9 +212,7 @@ end
 
 local function GetTrackDuration(path, fallback)
     local d = WLM_TRACK_DURATIONS and WLM_TRACK_DURATIONS[path]
-    if d and d > 0 then
-        return d
-    end
+    if d and d > 0 then return d end
     return fallback or 180
 end
 
@@ -243,6 +251,57 @@ local function FormatTrackName(path)
     return prefix .. " - " .. pretty
 end
 
+-- =========================================================================
+-- Subtle "Now Playing" Toast Banner
+-- =========================================================================
+local function ShowNowPlayingToast(text)
+    if not db or not db.showToast or not text or text == "" then return end
+    if not toastFrame then
+        local tf = CreateFrame("Frame", "WLMToastFrame", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
+        tf:SetSize(360, 30)
+        tf:SetPoint("TOP", UIParent, "TOP", 0, -90)
+        tf:SetFrameStrata("HIGH")
+        tf:EnableMouse(false)
+        if tf.SetBackdrop then
+            tf:SetBackdrop({
+                bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+                edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+                tile = true, tileSize = 16, edgeSize = 12,
+                insets = { left = 3, right = 3, top = 3, bottom = 3 },
+            })
+            tf:SetBackdropColor(0.06, 0.06, 0.09, 0.82)
+            tf:SetBackdropBorderColor(0.85, 0.68, 0.2, 0.9)
+        end
+        local fs = tf:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+        fs:SetPoint("CENTER")
+        tf.text = fs
+        tf:Hide()
+        toastFrame = tf
+    end
+
+    toastFrame.text:SetText("|cffffd100♪|r " .. text)
+    toastFrame:SetWidth(math.max(220, toastFrame.text:GetStringWidth() + 34))
+    toastFrame:SetAlpha(1)
+    toastFrame:Show()
+
+    if toastTimer then
+        toastTimer:Cancel()
+        toastTimer = nil
+    end
+    if C_Timer and C_Timer.NewTimer then
+        toastTimer = C_Timer.NewTimer(3.5, function()
+            toastTimer = nil
+            if toastFrame then
+                if UIFrameFadeOut then
+                    UIFrameFadeOut(toastFrame, 0.8, 1, 0)
+                else
+                    toastFrame:Hide()
+                end
+            end
+        end)
+    end
+end
+
 local function RestoreMusicVolume()
     if db and db.savedMusicVolume ~= nil then
         SetCVar("Sound_MusicVolume", string.format("%.2f", db.savedMusicVolume))
@@ -273,8 +332,10 @@ local function InitDB()
             WarcraftLegacyMusicDB[k] = v
         end
     end
+    if type(WarcraftLegacyMusicDB.disabledTracks) ~= "table" then
+        WarcraftLegacyMusicDB.disabledTracks = {}
+    end
     db = WarcraftLegacyMusicDB
-    -- Recover normal music volume if previous session reloaded/crashed mid-combat
     RestoreMusicVolume()
 end
 
@@ -285,6 +346,21 @@ local function MatchesGameFilter(file)
     if db.game == "wc12" then return file:sub(1, 4) == "wc1_" or file:sub(1, 4) == "wc2_" end
     if db.game == "wc3" then return file:sub(1, 3) == "wc3" end
     return true
+end
+
+local function GetAllTracksList()
+    local list, seen = {}, {}
+    for _, styleKey in ipairs({ "classic", "remastered" }) do
+        for _, raceKey in ipairs({ "human", "orc" }) do
+            for _, file in ipairs(TRACKS[styleKey][raceKey]) do
+                if not seen[file] then
+                    seen[file] = true
+                    list[#list + 1] = file
+                end
+            end
+        end
+    end
+    return list
 end
 
 local function GetActivePool()
@@ -309,7 +385,7 @@ local function GetActivePool()
             local list = TRACKS[s] and TRACKS[s][r]
             if list then
                 for _, file in ipairs(list) do
-                    if MatchesGameFilter(file) then
+                    if MatchesGameFilter(file) and not (db.disabledTracks and db.disabledTracks[file]) then
                         pool[#pool + 1] = file
                     end
                 end
@@ -347,18 +423,10 @@ local function PickNextTrack()
 end
 
 local function CancelTimers()
-    if trackTimer then
-        trackTimer:Cancel()
-        trackTimer = nil
-    end
-    if fadeTicker then
-        fadeTicker:Cancel()
-        fadeTicker = nil
-    end
-    if delayTimer then
-        delayTimer:Cancel()
-        delayTimer = nil
-    end
+    if trackTimer then trackTimer:Cancel(); trackTimer = nil end
+    if fadeTicker then fadeTicker:Cancel(); fadeTicker = nil end
+    if delayTimer then delayTimer:Cancel(); delayTimer = nil end
+    if graceTimer then graceTimer:Cancel(); graceTimer = nil end
 end
 
 local function IsBossOrEliteUnit(unit)
@@ -427,31 +495,37 @@ local function FadeOutAndStop(fadeDur)
 end
 
 local StartCombatMusic
-StartCombatMusic = function(mode, announce)
-    CancelTimers()
-    local track = PickNextTrack()
+local function PlaySpecificTrack(track, mode, announce)
     if not track then return end
+    CancelTimers()
     CheckMusicEnabled()
     ApplyCombatVolume()
     PlayMusic(BASE_PATH .. track)
-    playMode = mode or "combat"
+    playMode = mode or "test"
+    lastTrack = track
+    ShowNowPlayingToast(FormatTrackName(track))
     if announce then
         Print("Playing: " .. FormatTrackName(track))
     end
     if guiRefresh then guiRefresh() end
 
-    -- Auto-advance to the next track when this song ends in long fights / test mode
     if C_Timer and C_Timer.NewTimer then
         local dur = GetTrackDuration(track, 180)
         trackTimer = C_Timer.NewTimer(dur + 0.5, function()
             trackTimer = nil
-            if playMode == "combat" and wasInCombat and db and db.enabled then
+            if playMode == "combat" and (wasInCombat or (db and db.bgContinuous and select(2, IsInInstance()) == "pvp")) and db and db.enabled then
                 StartCombatMusic("combat", false)
             elseif playMode == "test" then
                 StartCombatMusic("test", false)
             end
         end)
     end
+end
+
+StartCombatMusic = function(mode, announce)
+    local track = PickNextTrack()
+    if not track then return end
+    PlaySpecificTrack(track, mode or "combat", announce)
 end
 
 local function PlayStinger(kind)
@@ -510,9 +584,7 @@ local function PlayStinger(kind)
             local holdDur = math.max(0.1, dur - fadeDur)
             trackTimer = C_Timer.NewTimer(holdDur, function()
                 trackTimer = nil
-                if playMode ~= "stinger" or wasInCombat then
-                    return
-                end
+                if playMode ~= "stinger" or wasInCombat then return end
                 if fadeDur > 0 then
                     FadeOutAndStop(fadeDur)
                 else
@@ -524,52 +596,54 @@ local function PlayStinger(kind)
 end
 
 local function OnZoneChanged()
-    if not db or wasInCombat or InCombatLockdown() then
+    if not db then return end
+    local _, instType = IsInInstance()
+    if db.enabled and db.bgContinuous and instType == "pvp" then
+        if playMode ~= "combat" then
+            StartCombatMusic("combat", false)
+        end
         return
     end
+    if wasInCombat or InCombatLockdown() then return end
+
     local zone = GetRealZoneText()
-    if zone == lastZoneName then
-        return
-    end
+    if zone == lastZoneName then return end
     lastZoneName = zone
 
-    -- Always stop any previous WC3 zone track so it never bleeds into another zone or dungeon
     if playMode == "zone" then
         StopAddonMusic()
     end
 
-    if not db.enabled or not db.wc3ZoneMix then
+    if not db.enabled or not db.wc3ZoneMix or instType == "raid" or instType == "party" then
         return
     end
     local race = zone and ZONE_RACES[zone]
     if not race then return end
 
     local chance = tonumber(db.zoneMixChance) or 40
-    if chance <= 0 or math.random(1, 100) > chance then
-        return
-    end
+    if chance <= 0 or math.random(1, 100) > chance then return end
 
     local list = WC3_ZONE_TRACKS[race]
     if not list or #list == 0 then return end
     local pool = {}
     for _, file in ipairs(list) do
         local isRemaster = (file:sub(1, 14) == "wc3_remastered")
-        if db.style == "both"
+        if (db.style == "both"
             or (db.style == "classic" and not isRemaster)
-            or (db.style == "remastered" and isRemaster) then
+            or (db.style == "remastered" and isRemaster))
+            and not (db.disabledTracks and db.disabledTracks[file]) then
             pool[#pool + 1] = file
         end
     end
-    if #pool == 0 then pool = list end
+    if #pool == 0 then return end
 
     local chosen = pool[math.random(1, #pool)]
-    -- Ambient zone mix uses WoW's normal music volume (does not override Sound_MusicVolume)
     PlayMusic(BASE_PATH .. chosen)
     playMode = "zone"
     lastTrack = chosen
+    ShowNowPlayingToast(FormatTrackName(chosen))
     if guiRefresh then guiRefresh() end
 
-    -- Play once for exact duration, then hand back seamlessly to WoW's native zone music
     if C_Timer and C_Timer.NewTimer then
         local dur = GetTrackDuration(chosen, 180)
         trackTimer = C_Timer.NewTimer(dur, function()
@@ -582,12 +656,26 @@ local function OnZoneChanged()
 end
 
 local function TryTriggerCombatMusic()
-    if not wasInCombat or not db or not db.enabled or playMode == "combat" or delayTimer then
+    if not wasInCombat or not db or not db.enabled then return end
+    -- If we re-entered combat during Chain-Pull Grace, keep the current battle song playing!
+    if graceTimer then
+        graceTimer:Cancel()
+        graceTimer = nil
+        if playMode == "combat" then
+            ApplyCombatVolume()
+            return
+        end
+    end
+    if playMode == "combat" or delayTimer then return end
+
+    local _, instType = IsInInstance()
+    if db.pauseInRaids and instType == "raid" then
         return
     end
     if db.bossOnly and not IsBossOrEliteCombat() then
         return
     end
+
     local delay = tonumber(db.combatDelay) or 0
     if delay > 0 and C_Timer and C_Timer.NewTimer then
         CancelTimers()
@@ -603,7 +691,7 @@ local function TryTriggerCombatMusic()
 end
 
 -- =========================================================================
--- Cross-Client 2-Column Settings GUI Window (Classic / Forever / Retail 12.x)
+-- Cross-Client Tabbed GUI (Settings | Jukebox)
 -- =========================================================================
 local function MakeCrossClientSlider(parent, x, y, width, minVal, maxVal, step, lowLabel, highLabel, onChanged)
     local s = CreateFrame("Slider", nil, parent, BackdropTemplateMixin and "BackdropTemplate" or nil)
@@ -622,9 +710,7 @@ local function MakeCrossClientSlider(parent, x, y, width, minVal, maxVal, step, 
     s:SetThumbTexture("Interface\\Buttons\\UI-SliderBar-Button-Horizontal")
     s:SetMinMaxValues(minVal, maxVal)
     s:SetValueStep(step)
-    if s.SetObeyStepOnDrag then
-        s:SetObeyStepOnDrag(true)
-    end
+    if s.SetObeyStepOnDrag then s:SetObeyStepOnDrag(true) end
 
     local titleFS = s:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
     titleFS:SetPoint("BOTTOM", s, "TOP", 0, 2)
@@ -652,7 +738,7 @@ local function CreateOptionsGUI()
     if guiFrame then return guiFrame end
 
     local f = CreateFrame("Frame", "WarcraftLegacyMusicFrame", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
-    f:SetSize(560, 380)
+    f:SetSize(570, 445)
     f:SetPoint("CENTER")
     f:SetMovable(true)
     f:EnableMouse(true)
@@ -671,11 +757,48 @@ local function CreateOptionsGUI()
     tinsert(UISpecialFrames, "WarcraftLegacyMusicFrame")
 
     local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-    title:SetPoint("TOP", 0, -14)
+    title:SetPoint("TOPLEFT", 20, -14)
     title:SetText("Warcraft Legacy Music")
 
     local closeBtn = CreateFrame("Button", nil, f, "UIPanelCloseButton")
     closeBtn:SetPoint("TOPRIGHT", -4, -4)
+
+    -- Tab buttons
+    local settingsTabBtn = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+    settingsTabBtn:SetSize(96, 22)
+    settingsTabBtn:SetPoint("TOPRIGHT", -142, -12)
+    settingsTabBtn:SetText("Settings")
+
+    local jukeboxTabBtn = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+    jukeboxTabBtn:SetSize(96, 22)
+    jukeboxTabBtn:SetPoint("TOPRIGHT", -42, -12)
+    jukeboxTabBtn:SetText("Jukebox")
+
+    local settingsPanel = CreateFrame("Frame", nil, f)
+    settingsPanel:SetPoint("TOPLEFT", 0, -36)
+    settingsPanel:SetPoint("BOTTOMRIGHT", 0, 34)
+
+    local jukeboxPanel = CreateFrame("Frame", nil, f)
+    jukeboxPanel:SetPoint("TOPLEFT", 0, -36)
+    jukeboxPanel:SetPoint("BOTTOMRIGHT", 0, 34)
+    jukeboxPanel:Hide()
+
+    local function SelectTab(which)
+        if which == "jukebox" then
+            settingsPanel:Hide()
+            jukeboxPanel:Show()
+            settingsTabBtn:UnlockHighlight()
+            jukeboxTabBtn:LockHighlight()
+        else
+            jukeboxPanel:Hide()
+            settingsPanel:Show()
+            jukeboxTabBtn:UnlockHighlight()
+            settingsTabBtn:LockHighlight()
+        end
+    end
+    settingsTabBtn:SetScript("OnClick", function() SelectTab("settings") end)
+    jukeboxTabBtn:SetScript("OnClick", function() SelectTab("jukebox") end)
+    SelectTab("settings")
 
     local function MakeCheck(parent, x, y, label, onClick)
         local cb = CreateFrame("CheckButton", nil, parent, "UICheckButtonTemplate")
@@ -690,26 +813,31 @@ local function CreateOptionsGUI()
         return cb
     end
 
-    -- LEFT COLUMN: Combat Music
-    local col1Header = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    col1Header:SetPoint("TOPLEFT", 22, -40)
+    -- ==================== SETTINGS TAB: LEFT COLUMN ====================
+    local col1Header = settingsPanel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    col1Header:SetPoint("TOPLEFT", 22, -6)
     col1Header:SetText("|cffffd100Combat Music|r")
 
-    local enableCB = MakeCheck(f, 18, -58, "Enable Combat Music", function(v)
+    local enableCB = MakeCheck(settingsPanel, 18, -22, "Enable Combat Music", function(v)
         db.enabled = v
         if not v then StopAddonMusic() end
     end)
-    local shuffleCB = MakeCheck(f, 18, -84, "Shuffle Tracks", function(v)
+    local shuffleCB = MakeCheck(settingsPanel, 18, -46, "Shuffle Tracks", function(v)
         db.shuffle = v
         seqIndex = 0
     end)
-    local bossCB = MakeCheck(f, 18, -110, "Boss / Elite Only", function(v)
+    local bossCB = MakeCheck(settingsPanel, 18, -70, "Boss / Elite Only", function(v)
         db.bossOnly = v
     end)
+    local raidCB = MakeCheck(settingsPanel, 18, -94, "Pause in Raids", function(v)
+        db.pauseInRaids = v
+    end)
+    local bgCB = MakeCheck(settingsPanel, 146, -94, "BG Always-On", function(v)
+        db.bgContinuous = v
+    end)
 
-    -- Combat Game buttons
-    local gameLabel = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    gameLabel:SetPoint("TOPLEFT", 22, -142)
+    local gameLabel = settingsPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    gameLabel:SetPoint("TOPLEFT", 22, -124)
     gameLabel:SetText("Combat Game:")
     local gameBtns = {}
     local gameOpts = {
@@ -720,21 +848,19 @@ local function CreateOptionsGUI()
         { key = "all", label = "All" },
     }
     for i, opt in ipairs(gameOpts) do
-        local b = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+        local b = CreateFrame("Button", nil, settingsPanel, "UIPanelButtonTemplate")
         b:SetSize(48, 20)
-        b:SetPoint("TOPLEFT", 20 + (i - 1) * 51, -156)
+        b:SetPoint("TOPLEFT", 20 + (i - 1) * 51, -138)
         b:SetText(opt.label)
         b:SetScript("OnClick", function()
-            db.game = opt.key
-            seqIndex = 0
+            db.game = opt.key; seqIndex = 0
             if guiRefresh then guiRefresh() end
         end)
         gameBtns[opt.key] = b
     end
 
-    -- Style buttons
-    local styleLabel = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    styleLabel:SetPoint("TOPLEFT", 22, -184)
+    local styleLabel = settingsPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    styleLabel:SetPoint("TOPLEFT", 22, -166)
     styleLabel:SetText("Music Style:")
     local styleBtns = {}
     local styleOpts = {
@@ -743,21 +869,19 @@ local function CreateOptionsGUI()
         { key = "both", label = "Both" },
     }
     for i, opt in ipairs(styleOpts) do
-        local b = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+        local b = CreateFrame("Button", nil, settingsPanel, "UIPanelButtonTemplate")
         b:SetSize(80, 20)
-        b:SetPoint("TOPLEFT", 20 + (i - 1) * 84, -198)
+        b:SetPoint("TOPLEFT", 20 + (i - 1) * 84, -180)
         b:SetText(opt.label)
         b:SetScript("OnClick", function()
-            db.style = opt.key
-            seqIndex = 0
+            db.style = opt.key; seqIndex = 0
             if guiRefresh then guiRefresh() end
         end)
         styleBtns[opt.key] = b
     end
 
-    -- Race buttons
-    local raceLabel = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    raceLabel:SetPoint("TOPLEFT", 22, -226)
+    local raceLabel = settingsPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    raceLabel:SetPoint("TOPLEFT", 22, -208)
     raceLabel:SetText("Race / Faction:")
     local raceBtns = {}
     local raceOpts = {
@@ -767,64 +891,67 @@ local function CreateOptionsGUI()
         { key = "both", label = "Both" },
     }
     for i, opt in ipairs(raceOpts) do
-        local b = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+        local b = CreateFrame("Button", nil, settingsPanel, "UIPanelButtonTemplate")
         b:SetSize(59, 20)
-        b:SetPoint("TOPLEFT", 20 + (i - 1) * 63, -240)
+        b:SetPoint("TOPLEFT", 20 + (i - 1) * 63, -222)
         b:SetText(opt.label)
         b:SetScript("OnClick", function()
-            db.race = opt.key
-            seqIndex = 0
+            db.race = opt.key; seqIndex = 0
             if guiRefresh then guiRefresh() end
         end)
         raceBtns[opt.key] = b
     end
 
-    -- Combat Start Delay slider
-    local delaySlider = MakeCrossClientSlider(f, 24, -282, 244, 0, 5, 1, "0s", "5s", function(sec, lbl)
+    local graceSlider = MakeCrossClientSlider(settingsPanel, 24, -264, 244, 0, 15, 1, "0s", "15s", function(sec, lbl)
+        db.chainPullGrace = sec
+        lbl:SetText("Chain-Pull Continuity: " .. sec .. "s")
+    end)
+
+    local delaySlider = MakeCrossClientSlider(settingsPanel, 24, -310, 244, 0, 5, 1, "0s", "5s", function(sec, lbl)
         db.combatDelay = sec
         lbl:SetText("Combat Start Delay: " .. sec .. "s")
     end)
 
-    -- Show Minimap Button checkbox
-    local minimapCB = MakeCheck(f, 18, -314, "Show Minimap Button", function(v)
+    local minimapCB = MakeCheck(settingsPanel, 18, -342, "Show Minimap Button", function(v)
         db.showMinimap = v
         if minimapBtn then
             if v then minimapBtn:Show() else minimapBtn:Hide() end
         end
     end)
 
-    -- RIGHT COLUMN: Zones & Fanfares
-    local col2X = 296
-    local col2Header = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    col2Header:SetPoint("TOPLEFT", col2X + 4, -40)
-    col2Header:SetText("|cffffd100Zones & Fanfares|r")
+    -- ==================== SETTINGS TAB: RIGHT COLUMN ====================
+    local col2X = 300
+    local col2Header = settingsPanel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    col2Header:SetPoint("TOPLEFT", col2X + 4, -6)
+    col2Header:SetText("|cffffd100Zones, Fanfares & UI|r")
 
-    local zoneCB = MakeCheck(f, col2X, -58, "Mix WC3 Music in Matching Zones", function(v)
+    local zoneCB = MakeCheck(settingsPanel, col2X, -22, "Mix WC3 Music in Matching Zones", function(v)
         db.wc3ZoneMix = v
-        if not v and playMode == "zone" then
-            StopAddonMusic()
-        end
+        if not v and playMode == "zone" then StopAddonMusic() end
     end)
 
-    local zoneChanceSlider = MakeCrossClientSlider(f, col2X + 6, -106, 234, 0, 100, 5, "0%", "100%", function(pct, lbl)
+    local zoneChanceSlider = MakeCrossClientSlider(settingsPanel, col2X + 6, -68, 240, 0, 100, 5, "0%", "100%", function(pct, lbl)
         db.zoneMixChance = pct
         lbl:SetText("WC3 Zone Mix Chance: " .. pct .. "%")
     end)
 
-    local victoryCB = MakeCheck(f, col2X, -142, "Victory Fanfare on Survive", function(v)
+    local victoryCB = MakeCheck(settingsPanel, col2X, -104, "Victory Fanfare on Survive", function(v)
         db.playVictory = v
     end)
-    local defeatCB = MakeCheck(f, col2X, -168, "Defeat Fanfare on Death", function(v)
+    local defeatCB = MakeCheck(settingsPanel, col2X, -128, "Defeat Fanfare on Death", function(v)
         db.playDefeat = v
     end)
-    local shortCB = MakeCheck(f, col2X, -194, "Short Fanfare (5s jingle)", function(v)
+    local shortCB = MakeCheck(settingsPanel, col2X, -152, "Short Fanfare (5s jingle)", function(v)
         db.shortFanfare = v
     end)
-    local fadeCB = MakeCheck(f, col2X, -220, "Smooth Fade-Out (Combat & Fanfare)", function(v)
+    local fadeCB = MakeCheck(settingsPanel, col2X, -176, "Smooth Fade-Out", function(v)
         db.fadeOut = v
     end)
+    local toastCB = MakeCheck(settingsPanel, col2X, -200, "Now Playing Toast Banner", function(v)
+        db.showToast = v
+    end)
 
-    local volSlider = MakeCrossClientSlider(f, col2X + 6, -266, 234, 0, 100, 5, "0%", "100%", function(pct, lbl)
+    local volSlider = MakeCrossClientSlider(settingsPanel, col2X + 6, -248, 240, 0, 100, 5, "0%", "100%", function(pct, lbl)
         db.volume = pct / 100
         lbl:SetText("Combat Music Volume: " .. pct .. "%")
         if playMode == "combat" or playMode == "test" or playMode == "stinger" then
@@ -832,39 +959,83 @@ local function CreateOptionsGUI()
         end
     end)
 
-    -- Test / Skip / Stop buttons
-    local testBtn = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
-    testBtn:SetSize(116, 24)
-    testBtn:SetPoint("TOPLEFT", col2X + 4, -310)
+    local testBtn = CreateFrame("Button", nil, settingsPanel, "UIPanelButtonTemplate")
+    testBtn:SetSize(118, 24)
+    testBtn:SetPoint("TOPLEFT", col2X + 4, -296)
     testBtn:SetText("Play / Skip Track")
-    testBtn:SetScript("OnClick", function()
-        StartCombatMusic("test", false)
-    end)
+    testBtn:SetScript("OnClick", function() StartCombatMusic("test", false) end)
 
-    local stopBtn = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
-    stopBtn:SetSize(116, 24)
-    stopBtn:SetPoint("TOPLEFT", col2X + 126, -310)
+    local stopBtn = CreateFrame("Button", nil, settingsPanel, "UIPanelButtonTemplate")
+    stopBtn:SetSize(118, 24)
+    stopBtn:SetPoint("TOPLEFT", col2X + 128, -296)
     stopBtn:SetText("Stop Music")
-    stopBtn:SetScript("OnClick", function()
-        StopAddonMusic()
-    end)
+    stopBtn:SetScript("OnClick", function() StopAddonMusic() end)
+
+    -- ==================== JUKEBOX TAB ====================
+    local jbHint = jukeboxPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    jbHint:SetPoint("TOPLEFT", 22, -6)
+    jbHint:SetText("Check/uncheck tracks for shuffle rotation, or click Play to listen now:")
+
+    local scrollFrame = CreateFrame("ScrollFrame", "WLMJukeboxScrollFrame", jukeboxPanel, "UIPanelScrollFrameTemplate")
+    scrollFrame:SetPoint("TOPLEFT", 20, -24)
+    scrollFrame:SetPoint("BOTTOMRIGHT", -38, 6)
+
+    local scrollChild = CreateFrame("Frame", nil, scrollFrame)
+    local allTracks = GetAllTracksList()
+    local rowH = 22
+    scrollChild:SetSize(490, math.max(1, #allTracks * rowH))
+    scrollFrame:SetScrollChild(scrollChild)
+
+    local jukeboxChecks = {}
+    for idx, file in ipairs(allTracks) do
+        local y = -((idx - 1) * rowH)
+        local cb = CreateFrame("CheckButton", nil, scrollChild, "UICheckButtonTemplate")
+        cb:SetSize(20, 20)
+        cb:SetPoint("TOPLEFT", 0, y)
+        cb:SetScript("OnClick", function(self)
+            db.disabledTracks[file] = (not self:GetChecked()) and true or nil
+            if guiRefresh then guiRefresh() end
+        end)
+        jukeboxChecks[file] = cb
+
+        local playBtn = CreateFrame("Button", nil, scrollChild, "UIPanelButtonTemplate")
+        playBtn:SetSize(44, 18)
+        playBtn:SetPoint("LEFT", cb, "RIGHT", 4, 0)
+        playBtn:SetText("Play")
+        playBtn:SetScript("OnClick", function()
+            PlaySpecificTrack(file, "test", false)
+        end)
+
+        local lbl = scrollChild:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        lbl:SetPoint("LEFT", playBtn, "RIGHT", 8, 0)
+        lbl:SetText(FormatTrackName(file))
+    end
 
     -- Bottom Now Playing bar
     local statusText = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    statusText:SetPoint("BOTTOM", 0, 16)
-    statusText:SetWidth(520)
+    statusText:SetPoint("BOTTOM", 0, 14)
+    statusText:SetWidth(530)
     statusText:SetJustifyH("CENTER")
 
     guiRefresh = function()
         enableCB:SetChecked(db.enabled)
         shuffleCB:SetChecked(db.shuffle)
         bossCB:SetChecked(db.bossOnly)
+        raidCB:SetChecked(db.pauseInRaids)
+        bgCB:SetChecked(db.bgContinuous)
         minimapCB:SetChecked(db.showMinimap ~= false)
         zoneCB:SetChecked(db.wc3ZoneMix)
         victoryCB:SetChecked(db.playVictory)
         defeatCB:SetChecked(db.playDefeat)
         shortCB:SetChecked(db.shortFanfare)
         fadeCB:SetChecked(db.fadeOut ~= false)
+        toastCB:SetChecked(db.showToast ~= false)
+
+        graceSlider._updating = true
+        local grace = math.floor((db.chainPullGrace or 8) + 0.5)
+        graceSlider:SetValue(grace)
+        graceSlider.titleFS:SetText("Chain-Pull Continuity: " .. grace .. "s")
+        graceSlider._updating = false
 
         delaySlider._updating = true
         local delay = math.floor((db.combatDelay or 0) + 0.5)
@@ -893,6 +1064,9 @@ local function CreateOptionsGUI()
         for k, b in pairs(raceBtns) do
             if db.race == k then b:LockHighlight() else b:UnlockHighlight() end
         end
+        for file, cb in pairs(jukeboxChecks) do
+            cb:SetChecked(not (db.disabledTracks and db.disabledTracks[file]))
+        end
 
         if playMode and lastTrack then
             local tag = (playMode == "zone") and "|cff66ccffZone Mix:|r "
@@ -918,7 +1092,51 @@ local function ToggleGUI()
     if f:IsShown() then f:Hide() else f:Show() end
 end
 
--- Retail Addon Compartment callback
+-- Native WoW Escape -> Options -> AddOns registration
+local function RegisterBlizzardOptions()
+    if not (Settings and Settings.RegisterCanvasLayoutCategory) then return end
+    local panel = CreateFrame("Frame")
+    panel.name = "Warcraft Legacy Music"
+    local hdr = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    hdr:SetPoint("TOPLEFT", 16, -16)
+    hdr:SetText("Warcraft Legacy Music")
+    local desc = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    desc:SetPoint("TOPLEFT", 16, -44)
+    desc:SetText("WC1, WC2 (+ Dark Portal), and WC3 (+ Frozen Throne & Forsaken Kingdom) music in WoW.")
+    local openBtn = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    openBtn:SetSize(220, 26)
+    openBtn:SetPoint("TOPLEFT", 16, -74)
+    openBtn:SetText("Open Settings & Jukebox")
+    openBtn:SetScript("OnClick", function() ToggleGUI() end)
+    local category = Settings.RegisterCanvasLayoutCategory(panel, panel.name)
+    Settings.RegisterAddOnCategory(category)
+end
+
+-- Global functions for Bindings.xml & Retail Addon Compartment
+function WarcraftLegacyMusic_ToggleGUI()
+    InitDB()
+    ToggleGUI()
+end
+
+function WarcraftLegacyMusic_NextTrack()
+    InitDB()
+    StartCombatMusic("test", true)
+end
+
+function WarcraftLegacyMusic_StopMusic()
+    InitDB()
+    StopAddonMusic()
+    Print("Stopped.")
+end
+
+function WarcraftLegacyMusic_ToggleEnabled()
+    InitDB()
+    db.enabled = not db.enabled
+    if not db.enabled then StopAddonMusic() end
+    Print("Combat music: " .. (db.enabled and "ON" or "OFF"))
+    if guiRefresh then guiRefresh() end
+end
+
 function WarcraftLegacyMusic_OnAddonCompartmentClick(_, buttonName)
     InitDB()
     if buttonName == "RightButton" then
@@ -936,23 +1154,23 @@ local function CreateMinimapButton()
     btn:SetSize(31, 31)
     btn:SetFrameStrata("MEDIUM")
     btn:SetFrameLevel(8)
-    btn:SetHighlightTexture(136477) -- UI-Minimap-ZoomButton-Highlight
+    btn:SetHighlightTexture(136477)
     btn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     btn:RegisterForDrag("LeftButton")
 
     local overlay = btn:CreateTexture(nil, "OVERLAY")
     overlay:SetSize(53, 53)
-    overlay:SetTexture(136430) -- MiniMap-TrackingBorder
+    overlay:SetTexture(136430)
     overlay:SetPoint("TOPLEFT")
 
     local bg = btn:CreateTexture(nil, "BACKGROUND")
     bg:SetSize(22, 22)
-    bg:SetTexture(136467) -- UI-Minimap-Background
+    bg:SetTexture(136467)
     bg:SetPoint("CENTER")
 
     local icon = btn:CreateTexture(nil, "ARTWORK")
     icon:SetSize(18, 18)
-    icon:SetTexture(133841) -- INV_Misc_Drum_01
+    icon:SetTexture(133841)
     icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
     icon:SetPoint("CENTER")
 
@@ -989,7 +1207,7 @@ local function CreateMinimapButton()
     btn:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
         GameTooltip:AddLine("Warcraft Legacy Music", 1, 0.82, 0)
-        GameTooltip:AddLine("Left-Click: Open Settings", 1, 1, 1)
+        GameTooltip:AddLine("Left-Click: Open Settings & Jukebox", 1, 1, 1)
         GameTooltip:AddLine("Right-Click: Play / Skip Track", 1, 1, 1)
         GameTooltip:AddLine("Drag: Move Button", 0.7, 0.7, 0.7)
         if playMode and lastTrack then
@@ -999,14 +1217,10 @@ local function CreateMinimapButton()
         GameTooltip:Show()
     end)
 
-    btn:SetScript("OnLeave", function()
-        GameTooltip:Hide()
-    end)
+    btn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
     UpdatePosition()
-    if db.showMinimap == false then
-        btn:Hide()
-    end
+    if db.showMinimap == false then btn:Hide() end
     minimapBtn = btn
 end
 
@@ -1024,10 +1238,19 @@ frame:RegisterEvent("ZONE_CHANGED_NEW_AREA")
 frame:RegisterEvent("PLAYER_TARGET_CHANGED")
 frame:RegisterEvent("INSTANCE_ENCOUNTER_ENGAGE_UNIT")
 
+local function FinishCombatMusic()
+    if db and db.enabled and db.playVictory and not UnitIsDeadOrGhost("player") then
+        PlayStinger("victory")
+    else
+        FadeOutAndStop(1.5)
+    end
+end
+
 frame:SetScript("OnEvent", function(_, event, arg1)
     if event == "ADDON_LOADED" and arg1 == ADDON_NAME then
         InitDB()
         CreateMinimapButton()
+        RegisterBlizzardOptions()
     elseif event == "PLAYER_ENTERING_WORLD" then
         OnZoneChanged()
     elseif event == "PLAYER_LOGOUT" then
@@ -1042,10 +1265,23 @@ frame:SetScript("OnEvent", function(_, event, arg1)
     elseif event == "PLAYER_REGEN_ENABLED" then
         local playedCombat = (playMode == "combat")
         wasInCombat = false
-        if playedCombat and db and db.enabled and db.playVictory and not UnitIsDeadOrGhost("player") then
-            PlayStinger("victory")
-        elseif playedCombat then
-            FadeOutAndStop(1.5)
+        local _, instType = IsInInstance()
+        if db and db.bgContinuous and instType == "pvp" then
+            return
+        end
+        if playedCombat then
+            local grace = tonumber(db and db.chainPullGrace) or 0
+            if grace > 0 and not UnitIsDeadOrGhost("player") and C_Timer and C_Timer.NewTimer then
+                if graceTimer then graceTimer:Cancel() end
+                graceTimer = C_Timer.NewTimer(grace, function()
+                    graceTimer = nil
+                    if not wasInCombat and playMode == "combat" then
+                        FinishCombatMusic()
+                    end
+                end)
+            else
+                FinishCombatMusic()
+            end
         elseif delayTimer then
             StopAddonMusic()
         end
