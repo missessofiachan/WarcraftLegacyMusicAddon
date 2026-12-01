@@ -148,24 +148,43 @@ local STINGERS = {
 }
 
 local ZONE_RACES = {
-    ["Elwynn Forest"] = "human", ["Stormwind City"] = "human", ["Westfall"] = "human",
-    ["Redridge Mountains"] = "human", ["Duskwood"] = "human", ["Hillsbrad Foothills"] = "human",
-    ["Arathi Highlands"] = "human", ["Wetlands"] = "human", ["Alterac Mountains"] = "human",
-    ["Dustwallow Marsh"] = "human", ["Boralus"] = "human", ["Tiragarde Sound"] = "human",
-    ["Stormsong Valley"] = "human", ["Drustvar"] = "human",
-    ["Teldrassil"] = "nightelf", ["Darnassus"] = "nightelf", ["Darkshore"] = "nightelf",
-    ["Ashenvale"] = "nightelf", ["Felwood"] = "nightelf", ["Moonglade"] = "nightelf",
-    ["Feralas"] = "nightelf", ["Winterspring"] = "nightelf", ["Mount Hyjal"] = "nightelf",
-    ["Val'sharah"] = "nightelf", ["Amirdrassil"] = "nightelf", ["Bel'ameth"] = "nightelf",
-    ["Durotar"] = "orc", ["Orgrimmar"] = "orc", ["The Barrens"] = "orc",
-    ["Northern Barrens"] = "orc", ["Southern Barrens"] = "orc", ["Stonetalon Mountains"] = "orc",
-    ["Desolace"] = "orc", ["Nagrand"] = "orc", ["Hellfire Peninsula"] = "orc",
-    ["Frostfire Ridge"] = "orc", ["Gorgrond"] = "orc", ["Thousand Needles"] = "orc",
+    -- Eastern Kingdoms: Alliance / Human & Dwarven Kingdoms
+    ["Elwynn Forest"] = "human", ["Stormwind City"] = "human", ["Stormwind"] = "human",
+    ["Westfall"] = "human", ["Redridge Mountains"] = "human",
+    ["Dun Morogh"] = "human", ["Ironforge"] = "human", ["Loch Modan"] = "human",
+    ["Wetlands"] = "human", ["The Hinterlands"] = "human",
+    ["Arathi Highlands"] = "human", ["Alterac Mountains"] = "human", ["Alterac Valley"] = "human",
+    -- Eastern Kingdoms: Undead / Forsaken / Dark Gothic & Cursed
     ["Tirisfal Glades"] = "undead", ["Undercity"] = "undead", ["Silverpine Forest"] = "undead",
-    ["Western Plaguelands"] = "undead", ["Eastern Plaguelands"] = "undead", ["Ghostlands"] = "undead",
-    ["Icecrown"] = "undead", ["Dragonblight"] = "undead", ["Howling Fjord"] = "undead",
-    ["Grizzly Hills"] = "undead", ["Naxxramas"] = "undead", ["Maldraxxus"] = "undead",
-    ["Revendreth"] = "undead",
+    ["Western Plaguelands"] = "undead", ["Eastern Plaguelands"] = "undead", ["Naxxramas"] = "undead",
+    ["Duskwood"] = "undead", ["Deadwind Pass"] = "undead",
+    ["Gilneas"] = "undead", ["Battle for Gilneas"] = "undead",
+    -- Eastern Kingdoms: Orcish Invasion & Blackrock Badlands
+    ["Swamp of Sorrows"] = "orc", ["Blasted Lands"] = "orc",
+    ["Badlands"] = "orc", ["Searing Gorge"] = "orc", ["Burning Steppes"] = "orc",
+    -- Contested Alliance-vs-Horde Warfronts (matches your character's faction)
+    ["Riverglades"] = "faction", ["Hillsbrad Foothills"] = "faction",
+    ["Stranglethorn Vale"] = "faction", ["Dustwallow Marsh"] = "faction",
+    -- Kalimdor: Night Elf, Highborne & WoW Forever Custom Zones
+    ["Teldrassil"] = "nightelf", ["Darnassus"] = "nightelf", ["Darkshore"] = "nightelf",
+    ["Ashenvale"] = "nightelf", ["Moonglade"] = "nightelf", ["Winterspring"] = "nightelf",
+    ["Feralas"] = "nightelf", ["Azshara"] = "nightelf",
+    ["Mount Hyjal"] = "nightelf", ["Hyjal Caverns"] = "nightelf", ["Hyjal Crater"] = "nightelf",
+    ["Shen'dralas"] = "nightelf", ["Zephras Isle"] = "nightelf",
+    -- Kalimdor: Horde Heartland, Canyons & Primal Wilds
+    ["Durotar"] = "orc", ["Orgrimmar"] = "orc", ["The Barrens"] = "orc",
+    ["Northern Barrens"] = "orc", ["Southern Barrens"] = "orc",
+    ["Mulgore"] = "orc", ["Thunder Bluff"] = "orc",
+    ["Stonetalon Mountains"] = "orc", ["Thousand Needles"] = "orc",
+    ["Tanaris"] = "orc", ["Un'Goro Crater"] = "orc", ["Desolace"] = "orc",
+    -- Kalimdor: Corrupted / Eerie Wastes
+    ["Felwood"] = "corrupted", ["Silithus"] = "undead",
+    -- Retail / Expansion Zones
+    ["Boralus"] = "human", ["Tiragarde Sound"] = "human", ["Stormsong Valley"] = "human", ["Drustvar"] = "undead",
+    ["Val'sharah"] = "nightelf", ["Amirdrassil"] = "nightelf", ["Bel'ameth"] = "nightelf",
+    ["Nagrand"] = "orc", ["Hellfire Peninsula"] = "orc", ["Frostfire Ridge"] = "orc", ["Gorgrond"] = "orc",
+    ["Ghostlands"] = "undead", ["Icecrown"] = "undead", ["Dragonblight"] = "undead",
+    ["Howling Fjord"] = "undead", ["Grizzly Hills"] = "undead", ["Maldraxxus"] = "undead", ["Revendreth"] = "undead",
 }
 
 local WC3_ZONE_TRACKS = {
@@ -186,6 +205,11 @@ local WC3_ZONE_TRACKS = {
         "wc3_remastered\\undead_1.ogg", "wc3_remastered\\undead_2.ogg", "wc3_remastered\\undead_3.ogg", "wc3_remastered\\undead_4.ogg",
         "wc3_remastered\\forsaken_1.ogg", "wc3_remastered\\forsaken_2.ogg", "wc3_remastered\\forsaken_3.ogg",
         "wc3_remastered\\naxx_1.ogg", "wc3_remastered\\naxx_2.ogg", "wc3_remastered\\naxx_3.ogg",
+    },
+    corrupted = {
+        "wc3\\nightelf_2.mp3", "wc3\\nightelf_4.mp3", "wc3\\undead_1.mp3", "wc3\\undead_3.mp3",
+        "wc3_remastered\\nightelf_2.ogg", "wc3_remastered\\nightelf_4.ogg",
+        "wc3_remastered\\undead_1.ogg", "wc3_remastered\\forsaken_2.ogg", "wc3_remastered\\naxx_1.ogg",
     },
 }
 
@@ -618,6 +642,9 @@ local function OnZoneChanged()
         return
     end
     local race = zone and ZONE_RACES[zone]
+    if race == "faction" then
+        race = (UnitFactionGroup("player") == "Horde") and "orc" or "human"
+    end
     if not race then return end
 
     local chance = tonumber(db.zoneMixChance) or 40
