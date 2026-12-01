@@ -14,6 +14,7 @@ local DEFAULTS = {
     playVictory = true,    -- play Victory fanfare when surviving combat
     playDefeat = true,     -- play Defeat fanfare when dying
     shortFanfare = true,   -- true = 5s jingle, false = full track duration
+    fadeOut = true,        -- smoothly fade out combat & fanfare music
     volume = 0.7,          -- combat/stinger music volume (0.0 - 1.0)
     showMinimap = true,    -- show/hide minimap button
     minimapAngle = 220,    -- degrees around Minimap
@@ -399,6 +400,32 @@ local function StopAddonMusic()
     end
 end
 
+local function FadeOutAndStop(fadeDur)
+    if not db or not db.fadeOut or not (C_Timer and C_Timer.NewTicker) then
+        StopAddonMusic()
+        return
+    end
+    CancelTimers()
+    local dur = fadeDur or 1.5
+    local steps = math.max(1, math.floor(dur / 0.1 + 0.5))
+    local startVol = tonumber(GetCVar("Sound_MusicVolume")) or tonumber(db.volume) or 0.7
+    local step = 0
+    fadeTicker = C_Timer.NewTicker(0.1, function()
+        step = step + 1
+        if wasInCombat then
+            if fadeTicker then fadeTicker:Cancel(); fadeTicker = nil end
+            return
+        end
+        if step >= steps then
+            if fadeTicker then fadeTicker:Cancel(); fadeTicker = nil end
+            StopAddonMusic()
+        else
+            local vol = startVol * (1 - (step / steps))
+            SetCVar("Sound_MusicVolume", string.format("%.2f", math.max(0, vol)))
+        end
+    end, steps)
+end
+
 local StartCombatMusic
 StartCombatMusic = function(mode, announce)
     CancelTimers()
@@ -479,31 +506,15 @@ local function PlayStinger(kind)
         if C_Timer and C_Timer.NewTimer then
             local fullDur = GetTrackDuration(chosen, 12)
             local dur = db.shortFanfare and math.min(5, fullDur) or fullDur
-            local fadeDur = math.min(1.5, dur * 0.4)
+            local fadeDur = db.fadeOut and math.min(1.5, dur * 0.4) or 0
             local holdDur = math.max(0.1, dur - fadeDur)
             trackTimer = C_Timer.NewTimer(holdDur, function()
                 trackTimer = nil
                 if playMode ~= "stinger" or wasInCombat then
                     return
                 end
-                local steps = math.max(1, math.floor(fadeDur / 0.1 + 0.5))
-                local startVol = tonumber(db.volume) or 0.7
-                local step = 0
-                if C_Timer.NewTicker then
-                    fadeTicker = C_Timer.NewTicker(0.1, function()
-                        step = step + 1
-                        if playMode ~= "stinger" or wasInCombat then
-                            if fadeTicker then fadeTicker:Cancel(); fadeTicker = nil end
-                            return
-                        end
-                        if step >= steps then
-                            if fadeTicker then fadeTicker:Cancel(); fadeTicker = nil end
-                            StopAddonMusic()
-                        else
-                            local vol = startVol * (1 - (step / steps))
-                            SetCVar("Sound_MusicVolume", string.format("%.2f", math.max(0, vol)))
-                        end
-                    end, steps)
+                if fadeDur > 0 then
+                    FadeOutAndStop(fadeDur)
                 else
                     StopAddonMusic()
                 end
@@ -809,8 +820,11 @@ local function CreateOptionsGUI()
     local shortCB = MakeCheck(f, col2X, -194, "Short Fanfare (5s jingle)", function(v)
         db.shortFanfare = v
     end)
+    local fadeCB = MakeCheck(f, col2X, -220, "Smooth Fade-Out (Combat & Fanfare)", function(v)
+        db.fadeOut = v
+    end)
 
-    local volSlider = MakeCrossClientSlider(f, col2X + 6, -246, 234, 0, 100, 5, "0%", "100%", function(pct, lbl)
+    local volSlider = MakeCrossClientSlider(f, col2X + 6, -266, 234, 0, 100, 5, "0%", "100%", function(pct, lbl)
         db.volume = pct / 100
         lbl:SetText("Combat Music Volume: " .. pct .. "%")
         if playMode == "combat" or playMode == "test" or playMode == "stinger" then
@@ -821,7 +835,7 @@ local function CreateOptionsGUI()
     -- Test / Skip / Stop buttons
     local testBtn = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
     testBtn:SetSize(116, 24)
-    testBtn:SetPoint("TOPLEFT", col2X + 4, -296)
+    testBtn:SetPoint("TOPLEFT", col2X + 4, -310)
     testBtn:SetText("Play / Skip Track")
     testBtn:SetScript("OnClick", function()
         StartCombatMusic("test", false)
@@ -829,7 +843,7 @@ local function CreateOptionsGUI()
 
     local stopBtn = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
     stopBtn:SetSize(116, 24)
-    stopBtn:SetPoint("TOPLEFT", col2X + 126, -296)
+    stopBtn:SetPoint("TOPLEFT", col2X + 126, -310)
     stopBtn:SetText("Stop Music")
     stopBtn:SetScript("OnClick", function()
         StopAddonMusic()
@@ -850,6 +864,7 @@ local function CreateOptionsGUI()
         victoryCB:SetChecked(db.playVictory)
         defeatCB:SetChecked(db.playDefeat)
         shortCB:SetChecked(db.shortFanfare)
+        fadeCB:SetChecked(db.fadeOut ~= false)
 
         delaySlider._updating = true
         local delay = math.floor((db.combatDelay or 0) + 0.5)
@@ -1026,12 +1041,14 @@ frame:SetScript("OnEvent", function(_, event, arg1)
         end
     elseif event == "PLAYER_REGEN_ENABLED" then
         local playedCombat = (playMode == "combat")
-        if wasInCombat and playedCombat and db and db.enabled and db.playVictory and not UnitIsDeadOrGhost("player") then
+        wasInCombat = false
+        if playedCombat and db and db.enabled and db.playVictory and not UnitIsDeadOrGhost("player") then
             PlayStinger("victory")
-        elseif playMode == "combat" or delayTimer then
+        elseif playedCombat then
+            FadeOutAndStop(1.5)
+        elseif delayTimer then
             StopAddonMusic()
         end
-        wasInCombat = false
     elseif event == "PLAYER_DEAD" then
         wasInCombat = false
         if db and db.enabled and db.playDefeat then
