@@ -1,0 +1,13 @@
+# Ignore copyrighted game audio files — users supply their own extracted tracks
+Music/*.ogg
+Music/*.mp3
+Music/*.wav
+Music/**/*.ogg
+Music/**/*.mp3
+Music/**/*.wav
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.swp
+*.bak
