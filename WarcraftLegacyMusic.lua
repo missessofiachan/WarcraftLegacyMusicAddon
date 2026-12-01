@@ -1210,9 +1210,12 @@ local function CreateMinimapButton()
         GameTooltip:AddLine("Left-Click: Open Settings & Jukebox", 1, 1, 1)
         GameTooltip:AddLine("Right-Click: Play / Skip Track", 1, 1, 1)
         GameTooltip:AddLine("Drag: Move Button", 0.7, 0.7, 0.7)
+        GameTooltip:AddLine(" ")
         if playMode and lastTrack then
-            GameTooltip:AddLine(" ")
             GameTooltip:AddLine("Playing: " .. FormatTrackName(lastTrack), 0.4, 1, 0.4)
+        else
+            local z = GetRealZoneText()
+            GameTooltip:AddLine("Playing: WoW Zone Music" .. (z and z ~= "" and (" (" .. z .. ")") or ""), 0.6, 0.85, 1)
         end
         GameTooltip:Show()
     end)
