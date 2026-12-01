@@ -641,7 +641,7 @@ local function OnZoneChanged()
     PlayMusic(BASE_PATH .. chosen)
     playMode = "zone"
     lastTrack = chosen
-    ShowNowPlayingToast(FormatTrackName(chosen))
+    ShowNowPlayingToast("|cff66ccffZone:|r " .. FormatTrackName(chosen))
     if guiRefresh then guiRefresh() end
 
     if C_Timer and C_Timer.NewTimer then
