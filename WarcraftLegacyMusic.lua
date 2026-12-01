@@ -186,6 +186,7 @@ local playMode = nil        -- nil | "combat" | "test" | "stinger" | "zone"
 local wasInCombat = false
 local warnedMuted = false
 local trackTimer = nil
+local fadeTicker = nil
 local delayTimer = nil
 local seqIndex = 0
 local lastTrack = nil
@@ -349,6 +350,10 @@ local function CancelTimers()
         trackTimer:Cancel()
         trackTimer = nil
     end
+    if fadeTicker then
+        fadeTicker:Cancel()
+        fadeTicker = nil
+    end
     if delayTimer then
         delayTimer:Cancel()
         delayTimer = nil
@@ -474,9 +479,32 @@ local function PlayStinger(kind)
         if C_Timer and C_Timer.NewTimer then
             local fullDur = GetTrackDuration(chosen, 12)
             local dur = db.shortFanfare and math.min(5, fullDur) or fullDur
-            trackTimer = C_Timer.NewTimer(dur, function()
+            local fadeDur = math.min(1.5, dur * 0.4)
+            local holdDur = math.max(0.1, dur - fadeDur)
+            trackTimer = C_Timer.NewTimer(holdDur, function()
                 trackTimer = nil
-                if playMode == "stinger" and not wasInCombat then
+                if playMode ~= "stinger" or wasInCombat then
+                    return
+                end
+                local steps = math.max(1, math.floor(fadeDur / 0.1 + 0.5))
+                local startVol = tonumber(db.volume) or 0.7
+                local step = 0
+                if C_Timer.NewTicker then
+                    fadeTicker = C_Timer.NewTicker(0.1, function()
+                        step = step + 1
+                        if playMode ~= "stinger" or wasInCombat then
+                            if fadeTicker then fadeTicker:Cancel(); fadeTicker = nil end
+                            return
+                        end
+                        if step >= steps then
+                            if fadeTicker then fadeTicker:Cancel(); fadeTicker = nil end
+                            StopAddonMusic()
+                        else
+                            local vol = startVol * (1 - (step / steps))
+                            SetCVar("Sound_MusicVolume", string.format("%.2f", math.max(0, vol)))
+                        end
+                    end, steps)
+                else
                     StopAddonMusic()
                 end
             end)
